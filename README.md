@@ -21,7 +21,7 @@ sudo apt update
 sudo apt install -y python3 python3-venv
 git clone https://github.com/kumarxpriyanshu/LocalBridge.git
 cd LocalBridge
-./scripts/start.sh
+bash scripts/start.sh
 ```
 
 Open `http://localhost:8000` on the laptop. Connect your phone to the same Wi-Fi/hotspot, scan the QR code shown on the laptop, then upload from either device. Files appear in the shared inbox and can be downloaded from the other device.
