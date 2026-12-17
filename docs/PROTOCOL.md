@@ -1,14 +1,18 @@
 # LocalBridge LAN Protocol (MVP)
 
-All requests use HTTP on the laptop's LAN address, port 8000. Authenticated API requests use `X-LocalBridge-Token: <token>`. The download endpoint also accepts a query token because browsers cannot attach custom headers to ordinary download navigation; keep that URL private.
+All requests use HTTP on the laptop's LAN address, port 8000. Authenticated API requests use the `X-LocalBridge-Token: <token>` header.
 
-- `GET /api/info`: version, chunk size, LAN addresses.
-- `GET /api/pairing`: QR data URL and pairing URL.
-- `POST /api/transfers`: JSON `{filename,size,chunk_size}`; returns transfer ID and chunk count.
-- `PUT /api/transfers/{id}/chunks/{index}`: raw chunk bytes.
-- `GET /api/transfers/{id}`: received chunk indices for resume.
-- `POST /api/transfers/{id}/complete`: assemble, calculate SHA-256, save.
+- `GET /api/info`: version, chunk size and LAN addresses.
+- `GET /api/pairing`: QR data URL, pairing URL and token for the local host UI.
+- `POST /api/transfers`: JSON `{filename,size,chunk_size}`; creates an upload session.
+- `PUT /api/transfers/{id}/chunks/{index}`: sends raw chunk bytes.
+- `GET /api/transfers/{id}`: returns received chunk indices for resume.
+- `POST /api/transfers/{id}/complete`: assembles chunks, calculates SHA-256 and saves the file.
 - `GET /api/files`: authenticated shared inbox listing.
-- `GET /api/files/{filename}?token=...`: download a stored file.
+- `GET /api/files/{filename}`: authenticated file download; requires the token header.
 
-Chunk size defaults to 1 MiB. Maximum file size is 2 GiB. Server validates each chunk's expected byte length and computes SHA-256 over the assembled file.
+## Transfer direction semantics
+
+Both browser clients communicate with the laptop-hosted server. A laptop-to-phone transfer is not a direct push: upload the file from the laptop browser to the shared inbox, then download it from the phone browser. This workflow is implemented in the web interface but has not yet been validated end-to-end on physical devices.
+
+Chunk size defaults to 1 MiB. Maximum file size is 2 GiB. The server validates expected chunk lengths and computes SHA-256 over the assembled file.
