@@ -119,7 +119,7 @@ def pairing() -> dict:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     import base64
-    return {"url": url, "qr": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(), "ips": addresses}
+    return {"url": url, "token": TOKEN, "qr": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(), "ips": addresses}
 
 
 @app.post("/api/transfers")
