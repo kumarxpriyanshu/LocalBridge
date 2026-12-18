@@ -1,60 +1,47 @@
-# LocalBridge
+# LocalBridge 0.4.0-alpha
 
-**Local-network file transfer prototype using a laptop-hosted shared inbox.**
+Exchange files between a laptop and one guest browser over a private hotspot or Wi-Fi. The laptop hosts the session and saves every completed file. The phone can send files or accept offers and tap Download.
 
-LocalBridge runs a FastAPI server on a laptop. A phone or the laptop's own browser can connect to that server over the same Wi-Fi network or phone hotspot. The server acts as a relay and temporary storage location; this is not direct peer-to-peer transport.
+**Private testing only.** HTTP exposes file contents and credentials to anyone able to intercept traffic. Use a trusted network and nonsensitive test data. Never expose this service to the internet or run it behind a proxy. Anyone with local access to the host service over loopback can control it.
 
-## Current status: 0.3.1 (prototype; not a verified bidirectional release)
+## Ubuntu setup
 
-### Verified
-- Phone browser -> laptop host: file upload has been reported working in the developer's device test.
-- QR pairing and token-authenticated API requests.
-- Chunked upload and server-side SHA-256 calculation.
-
-### Implemented in code, but not yet independently verified end-to-end
-- Laptop browser -> laptop-hosted inbox: select a file in the laptop browser and upload it to the local server.
-- Phone browser -> shared inbox: browse and download files stored on the laptop.
-- Resume an interrupted upload by reselecting the same unchanged file in the same browser profile.
-
-**Important:** Laptop-to-phone is a two-step relay workflow, not a direct "send from laptop to phone" connection: upload the file from the laptop browser to the host inbox, then refresh the phone's inbox and download it. Until this exact workflow is successfully tested on both devices, describe bidirectional transfer as *implemented but unverified*, not as a proven feature.
-
-## Quick start (Ubuntu 24.04)
+Stop older LocalBridge servers with Ctrl+C first. Install Git, Python 3.11+ and venv. From this checkout, run once with internet access
 
 ```bash
-sudo apt update
-sudo apt install -y python3 python3-venv
-git clone https://github.com/kumarxpriyanshu/LocalBridge.git
-cd LocalBridge
+bash scripts/install.sh
+```
+
+For subsequent offline starts
+
+```bash
 bash scripts/start.sh
 ```
 
-Open `http://localhost:8000` on the laptop. Connect the phone to the same Wi-Fi/hotspot and scan the QR code. To test laptop -> phone, upload a small file from the laptop browser, then refresh the shared inbox on the phone and download it.
+1. Open http://localhost:8000 on the laptop. Join the same network on your phone.
+2. Scan the QR within two minutes. Check the guest IP and approve on the laptop. If the wrong device appears, reject it and generate a new QR.
+3. Choose one or more files on either device and click **Send**. Accept each incoming offer on the other device.
+4. For laptop → phone, keep the laptop tab open until **Saved on laptop** appears, then tap **Download** on the phone. For phone → laptop, find the completed file in `~/Downloads/LocalBridge`.
+5. Disconnect to revoke future requests. Completed files stay on the laptop. Stop the server with Ctrl+C.
 
-Default storage: `~/Downloads/LocalBridge`.
+If the QR picks a VPN or another interface, check `hostname -I` and run `LOCALBRIDGE_IP=192.168.1.20 PORT=8001 bash scripts/start.sh` with your laptop's actual Wi-Fi address. Open localhost on the chosen port. Set `LOCALBRIDGE_DATA` to change storage.
 
-## Architecture
-This is a LAN/hotspot relay architecture, not Wi-Fi Direct or a native peer-to-peer transport. The laptop is the temporary host and storage relay. Internet access is not needed when both devices can reach the laptop over the local network.
+## Limits
 
-## Security
-- Use only on a trusted private Wi-Fi/hotspot.
-- The MVP uses HTTP plus a bearer token. Do not port-forward or expose port 8000 to the public internet.
-- The QR code contains the pairing token. Treat it like a password.
-- Use HTTPS and stronger device/session management before production or untrusted-network use.
+- One guest, one hour per approved session, 100 offers per session, 2 GiB per file. Use a local filesystem supporting hard links.
+- Keep tabs active. On interruption, reconnect within the same session and reselect the original file if prompted. A server restart loses transfer state and may leave hidden .lb- partial files. Remove abandoned parts only after stopping the server.
+- The sender and laptop compare SHA-256. The browser's Download action saves a separate copy. There is no automatic confirmation of the final phone save.
+- This alpha replaces the previous API. Older clients and transfer manifests are incompatible. Files already on disk remain private to the laptop unless offered again.
 
-## Limitations
-- No native Android/iOS app, Wi-Fi Direct/Wi-Fi Aware, automatic transport switching, end-to-end encryption, or multi-user access control.
-- No verified independent device-to-device transfer; all files pass through the laptop host.
-- Upload resume requires reselecting the same unchanged file in the same browser profile.
-- Default maximum file size is 2 GiB.
-- Laptop-to-phone workflow has not yet been validated on physical devices.
-
-## Development
+## Tests
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-pip install -r requirements.txt
-python -m pytest -q
+.venv/bin/python -m pytest -q tests/test_app.py
+.venv/bin/python -m pip install playwright
+.venv/bin/python -m playwright install chromium
+.venv/bin/python tests/browser_flow.py
 ```
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/PROTOCOL.md](docs/PROTOCOL.md).
+The browser test uses a temporary directory, loopback port 18765 and two isolated Chromium contexts. It follows the pairing URL programmatically. Camera scanning and Android download behavior still require physical testing.
+
+See [Architecture](docs/ARCHITECTURE.md) and [Protocol](docs/PROTOCOL.md). The locally bundled [js-sha256 0.11.1](https://github.com/emn178/js-sha256) includes its [MIT license](build/js-sha256.LICENSE).

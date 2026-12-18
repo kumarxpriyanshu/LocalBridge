@@ -1,31 +1,13 @@
-# Architecture
+# LocalBridge LAN architecture
 
-## Current topology
+A single Uvicorn process hosts the FastAPI service and browser assets. Run one worker with proxy headers disabled. The host uses localhost. A guest opens a LAN link containing a random invitation in the URL fragment. The server never needs a cloud service during a transfer.
 
-The laptop is the temporary host and shared inbox. Both phone and laptop browsers are intended to access the same FastAPI service over the local network. Files are stored on the laptop; transfers are relayed through this host.
+The laptop approves one guest. Both tabs poll for offers approximately every 900 ms. Each file requires recipient consent before the sender transmits bytes. The receiver can cancel an active upload. Downloads stream through the browser's normal download manager.
 
-## Transfer flows
+The sender computes SHA-256 incrementally before offering a file. The server checks sequential offsets and updates an incremental digest as it writes. At completion it compares hashes, then creates a hard link under an available filename. Existing files are never enumerated for the guest.
 
-### Verified by developer report
-- Phone browser -> laptop host: upload succeeds.
+All credentials, offsets and file references live in memory. Expiry is checked on access. Disconnect removes incomplete files and invalidates future session access. Abrupt exits may leave partial files. A download already in progress may finish after disconnect.
 
-### Implemented in the current web client, but not yet verified end-to-end on physical devices
-- Laptop browser -> laptop host: select a file in the laptop browser and upload it to the server.
-- Phone browser -> laptop host: browse the shared inbox and download a stored file.
-- Therefore the intended laptop -> phone workflow is two steps: laptop browser uploads to the host inbox; phone browser refreshes the inbox and downloads the file.
+## Remaining work
 
-Do not claim that laptop -> phone has been tested until this sequence succeeds on the actual laptop and phone.
-
-## Components
-- FastAPI server: pairing, token authentication, upload sessions, chunk storage, assembly, file listing and downloads.
-- Browser client: file picker, chunk uploader, resume metadata, shared inbox listing and download action.
-- Storage: `~/Downloads/LocalBridge`; temporary chunks in `.parts/`.
-
-## What this is not
-- Not direct peer-to-peer transfer between phone and laptop.
-- Not Wi-Fi Direct or Wi-Fi Aware.
-- Not yet a universal cross-platform native application.
-- Not yet a verified production-grade bidirectional product.
-
-## Trust boundaries
-The bearer token grants access to the inbox. Anyone who obtains the QR URL/token can access the service while it is running. Use only on a trusted private hotspot. Production design should add TLS, per-device credentials, expiry/revocation, quotas, audit logging and end-to-end encryption.
+Trusted encrypted pairing and transport, restart-safe resume, bounded disk and request handling under load, platform packaging, and testing on physical phones are pending. Do not use this prototype for sensitive data.

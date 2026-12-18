@@ -1,30 +1,36 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#101827"><title>LocalBridge</title>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LocalBridge · Local transfer</title>
 <style>
-:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#edf4ff;font:16px system-ui,sans-serif}.wrap{max-width:820px;margin:auto;padding:24px 16px 50px}.card{background:#142238;border:1px solid #30435c;border-radius:17px;padding:19px;margin:15px 0}.muted{color:#a9bad0;font-size:14px}.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}.pill{border:1px solid #28775f;color:#8ef0c7;border-radius:30px;padding:5px 10px;font-size:12px}.btn{background:#65d6b0;color:#09251e;border:0;border-radius:10px;padding:11px 16px;font-weight:750;cursor:pointer}.btn:disabled{opacity:.45}.qr{width:190px;height:190px;background:white;padding:7px;border-radius:12px;display:block;margin:12px auto}.progress{height:9px;background:#30435c;border-radius:9px;overflow:hidden;margin:14px 0}.bar{height:100%;width:0;background:#65d6b0}.status{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;color:#c2d2e5}input{max-width:100%;margin:10px 0}h1{font-size:clamp(32px,7vw,45px);line-height:1.05}.file{padding:11px 0;border-top:1px solid #30435c;display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
-</style></head><body><main class="wrap">
-<div class="row"><div><div style="color:#65d6b0;font-size:12px;letter-spacing:.15em">LOCAL • PRIVATE • DIRECT</div><b>⇄ LOCALBRIDGE</b></div><span class="pill" id="server">Connecting…</span></div>
-<h1>Move files.<br>Not through the cloud.</h1><p class="muted">Send from your phone to laptop, or laptop to phone, over the same Wi-Fi or hotspot. Internet is not needed for the local transfer.</p>
-<section class="card"><b>Pair another device</b><p class="muted">On the laptop host, scan this QR code with the phone. Keep the QR private.</p><img id="qr" class="qr" alt="Pairing QR" hidden><div class="status" id="pair">Loading pairing details…</div><div class="muted" id="ips"></div></section>
-<section class="card"><b>Send a file to LocalBridge</b><p class="muted">Choose a file on this device. It will be stored in the shared inbox so the other paired device can download it.</p><input id="file" type="file"><br><button class="btn" id="send" disabled>Upload / Resume</button><div class="progress"><div class="bar" id="bar"></div></div><div class="status" id="uploadStatus">Choose a file to begin.</div></section>
-<section class="card"><div class="row"><b>Shared inbox · Download files</b><button class="btn" id="refresh">Refresh</button></div><p class="muted">Files uploaded from either device appear here. On the receiving device, tap Download.</p><div id="files" class="status">Loading files…</div></section>
-<section class="card"><b>How it works</b><p class="muted">The laptop runs a local server. Both devices connect to it; uploads are stored in the laptop inbox and can be downloaded by the other device. This is a local-network relay design, not Wi-Fi Direct.</p><p class="muted">Laptop storage: <code>~/Downloads/LocalBridge</code>. HTTP bearer-token security is suitable only for a trusted private hotspot. Never expose port 8000 to the public internet.</p></section>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f9;color:#172f40;font:16px/1.5 system-ui,sans-serif}
+main{margin:auto;width:min(94%,760px);padding:30px 6px}header,.line{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin-bottom:38px;font-size:20px;font-weight:750}small{color:#486272;font-size:14px;font-weight:500}
+em{background:#114b49;color:white;border-radius:9px;padding:4px 9px;font-style:normal}
+section{background:white;border:1px solid #dbe2e8;padding:22px;border-radius:18px;margin:16px 0}
+h1,h2,p{margin:0 0 10px}h1{font-size:clamp(26px,6vw,40px);letter-spacing:-.04em}h2{font-size:18px}
+button,input::file-selector-button{background:#06675e;color:white;font:bold 15px system-ui;padding:11px 17px;border-radius:10px;border:none;cursor:pointer;margin:5px 6px 5px 0}
+button.alt,input::file-selector-button{color:#114b49;background:#e5f3ef}
+input{max-width:100%}img{width:min(100%,245px);display:block;margin:auto}article{border-top:1px solid #e2e7eb;padding:16px 0 4px;overflow-wrap:anywhere}
+progress{width:100%;accent-color:#08776c}#error{color:#a42d13}a{color:#00645e}
+</style>
+</head>
+<body><main>
+<header><span><em>⇄</em> LocalBridge</span><small>0.4 α · Local network</small></header>
+<h1 id="title">Connecting…</h1>
+<p id="note"></p>
+<p id="error" role="alert"></p>
+<section id="pair"></section>
+<section id="send" hidden>
+<h2>Send files</h2>
+<p>Choose files to offer. The recipient approves each one.</p>
+<div class="line"><input type="file" multiple id="pick" aria-label="Choose files"><button id="offer">Send</button></div>
+<small id="feedback" role="status"></small>
+</section>
+<section id="activity" hidden><h2>Transfers</h2><div id="rows"></div></section>
+<small>Use a trusted private hotspot. HTTP traffic is unencrypted. Completed files stay on the laptop after disconnecting.</small>
 </main>
-<script>
-const $=id=>document.getElementById(id);const query=new URLSearchParams(location.search);
-let token=query.get("token")||localStorage.getItem("lb_token")||"";
-if(token)localStorage.setItem("lb_token",token);
-if(query.has("token"))history.replaceState({},"",location.pathname);
-const headers=()=>token?{"X-LocalBridge-Token":token}:{};
-async function api(url,options={}){const response=await fetch(url,{...options,headers:{...headers(),...(options.headers||{})}});let data={};try{data=await response.json()}catch{}if(!response.ok)throw Error(data.detail||("HTTP "+response.status));return data}
-async function init(){try{const info=await api("/api/info");$("server").textContent="Server online";$("ips").textContent="LAN addresses: "+info.ips.join(", ");const pair=await api("/api/pairing");if(!token){token=pair.token;localStorage.setItem("lb_token",token)}$("qr").src=pair.qr;$("qr").hidden=false;$("pair").textContent="Scan this QR on your phone: "+pair.url;if(!token)$("pair").textContent+="\nThis browser has no token yet; scan the QR from the other device.";await refreshFiles()}catch(e){$("server").textContent="Server error";$("pair").textContent=e.message}}
-function resumeKey(file){return "lb_"+file.name+"_"+file.size+"_"+file.lastModified}
-$("file").onchange=()=>{$("send").disabled=!$("file").files.length;$("uploadStatus").textContent=$("file").files[0]?.name||"Choose a file."};
-$("send").onclick=async()=>{const file=$("file").files[0];if(!file)return;if(!token){$("uploadStatus").textContent="Missing access token. Scan the latest QR code shown by the laptop host.";return}$("send").disabled=true;const chunkSize=1048576,key=resumeKey(file);try{let id=localStorage.getItem(key),state=null;if(id){try{state=await api("/api/transfers/"+id)}catch{localStorage.removeItem(key);id=null}}if(!id){const created=await api("/api/transfers",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({filename:file.name,size:file.size,chunk_size:chunkSize})});id=created.transfer_id;localStorage.setItem(key,id);state={received:[],total_chunks:created.total_chunks}}
-const done=new Set(state.received||[]);for(let i=0;i<state.total_chunks;i++){if(done.has(i))continue;const part=file.slice(i*chunkSize,Math.min(file.size,(i+1)*chunkSize));await api("/api/transfers/"+id+"/chunks/"+i,{method:"PUT",body:part});done.add(i);$("bar").style.width=(done.size/state.total_chunks*100)+"%";$("uploadStatus").textContent="Uploading: "+done.size+"/"+state.total_chunks+" chunks"}
-const result=await api("/api/transfers/"+id+"/complete",{method:"POST"});localStorage.removeItem(key);$("bar").style.width="100%";$("uploadStatus").textContent="✓ Saved "+result.filename+"\nSHA-256: "+result.sha256;await refreshFiles()}catch(e){$("uploadStatus").textContent="Transfer error: "+e.message+"\nCompleted chunks remain on the host; reselect the same file to resume."}finally{$("send").disabled=false}};
-async function refreshFiles(){try{const data=await api("/api/files");if(!data.files.length){$("files").textContent="No files yet. Upload from either device to populate the inbox.";return}$("files").replaceChildren(...data.files.map(item=>{const row=document.createElement("div");row.className="file";const label=document.createElement("span");label.textContent=item.name+" · "+formatSize(item.size);const link=document.createElement("button");link.className="btn";link.textContent="Download";link.onclick=async()=>{try{const response=await fetch("/api/files/"+encodeURIComponent(item.name),{headers:headers()});if(!response.ok)throw Error("Download failed: HTTP "+response.status);const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement("a");a.href=url;a.download=item.name;a.click();URL.revokeObjectURL(url)}catch(e){$("files").textContent=e.message}};row.append(label,link);return row}))}catch(e){$("files").textContent=e.message}}
-function formatSize(n){if(n<1024)return n+" B";if(n<1048576)return(n/1024).toFixed(1)+" KB";return(n/1048576).toFixed(1)+" MB"}
-$("refresh").onclick=refreshFiles;init();
-</script></body></html>
+<script src="/sha256.js"></script><script src="/client.js"></script>
+</body></html>

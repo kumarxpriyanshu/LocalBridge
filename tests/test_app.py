@@ -1,41 +1,82 @@
-import os
-from pathlib import Path
+import hashlib
 
-os.environ["LOCALBRIDGE_DATA"] = "/tmp/localbridge-test-data"
-
+import pytest
 from fastapi.testclient import TestClient
+
 import app
 
 
-def test_health():
-    response = TestClient(app.app).get("/health")
-    assert response.status_code == 200
-    assert response.json()["status"] == "ok"
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    monkeypatch.setattr(app, "DATA", tmp_path)
+    monkeypatch.setenv("LOCALBRIDGE_IP", "192.168.1.9")
+    yield
+    app.reset()
 
 
-def test_auth_required():
-    response = TestClient(app.app).get("/api/files")
-    assert response.status_code == 401
+def clients():
+    host = TestClient(app.app, base_url="http://localhost", client=("127.0.0.1",1234))
+    guest = TestClient(app.app, base_url="http://192.168.1.9", client=("192.168.1.8",1234))
+    host.headers["X-Bridge"] = host.get("/api/host").json()["key"]
+    pin = host.post("/api/code").json()["url"].split("#join=")[1]
+    header = {"X-Join": pin}
+    guest.headers["X-Bridge"] = guest.post("/api/join", headers=header).json()["key"]
+    assert guest.post("/api/join",headers=header).status_code == 403
+    assert guest.post("/api/approve").status_code == 403
+    assert guest.post("/api/download").status_code == 409
+    host.headers["X-Pair"] = guest.headers["X-Pair"] = host.get("/api/state").json()["pair_id"]
+    host.post("/api/approve").raise_for_status()
+    return host,guest
 
 
-def test_bidirectional_shared_inbox_upload_and_download(tmp_path, monkeypatch):
-    monkeypatch.setattr(app, "DATA_DIR", tmp_path)
-    monkeypatch.setattr(app, "PARTS_DIR", tmp_path / ".parts")
-    app.PARTS_DIR.mkdir(exist_ok=True)
-    client = TestClient(app.app)
-    headers = {"X-LocalBridge-Token": app.TOKEN}
-    payload = b"LocalBridge test payload"
-    created = client.post("/api/transfers", headers=headers,
-                          json={"filename": "hello.txt", "size": len(payload), "chunk_size": 65536})
-    assert created.status_code == 200
-    transfer_id = created.json()["transfer_id"]
-    uploaded = client.put(f"/api/transfers/{transfer_id}/chunks/0", headers=headers, content=payload)
-    assert uploaded.status_code == 200
-    completed = client.post(f"/api/transfers/{transfer_id}/complete", headers=headers)
-    assert completed.status_code == 200
-    listing = client.get("/api/files", headers=headers)
-    assert listing.status_code == 200
-    assert listing.json()["files"][0]["name"] == "hello.txt"
-    downloaded = client.get("/api/files/hello.txt", headers=headers)
-    assert downloaded.status_code == 200
-    assert downloaded.content == payload
+def test_host_only():
+    remote = TestClient(app.app,base_url="http://localhost",client=("192.168.1.3",4567))
+    assert remote.get("/health").status_code==200
+    assert remote.get("/api/pairing").status_code==404
+    assert remote.get("/api/host", headers={"X-Forwarded-For":"127.0.0.1"}).status_code==403
+    assert remote.get("/api/state").status_code==401
+
+
+def offer(sender,data,name="a.bin"):
+    result = sender.post("/api/offers",json=dict(name=name,size=len(data),sha256=hashlib.sha256(data).hexdigest()))
+    result.raise_for_status()
+    return "/api/offers/"+result.json()["id"]
+
+
+@pytest.mark.parametrize("reverse",[True,False])
+def test_transfer(reverse):
+    host,guest = clients()
+    sender,receiver = (guest,host) if reverse else (host,guest)
+    data = b"x"*app.CHUNK+b"tail"
+    old = app.DATA/"a.bin"
+    old.write_bytes(b"existing")
+    url = offer(sender,data)
+    assert sender.post(url+"/accept").status_code==403
+    put = lambda: sender.put(url+"?offset=0",content=data[:app.CHUNK])
+    assert put().status_code==409
+    receiver.post(url+"/accept").raise_for_status()
+    put().raise_for_status()
+    assert put().status_code==409
+    offset = sender.get("/api/state").json()["files"][0]["offset"]
+    assert offset == app.CHUNK
+    sender.put(url+f"?offset={offset}",content=data[offset:]).raise_for_status()
+    assert old.read_bytes()==b"existing"
+    download = url.replace("/api/offers","/download")
+    receiver.post("/api/download").raise_for_status()
+    assert receiver.get(download).content==data
+    host.post("/api/disconnect").raise_for_status()
+    assert guest.get("/api/state").status_code==401
+    assert receiver.get(download).status_code!=200
+
+
+def test_decline_corruption_and_expiry():
+    h,g=clients()
+    url=offer(h,b"abc")
+    g.post(url+"/decline").raise_for_status()
+    assert h.put(url+"?offset=0",content=b"abc").status_code==409
+    url=offer(g,b"abc")
+    h.post(url+"/accept").raise_for_status()
+    assert g.put(url+"?offset=0",content=b"xyz").status_code==422
+    assert not list(app.DATA.iterdir())
+    app.session["until"]=0
+    assert g.get("/api/state").status_code==401
