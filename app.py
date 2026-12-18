@@ -1,220 +1,267 @@
-from __future__ import annotations
-
+"""LocalBridge single-worker LAN prototype."""
+import base64
 import hashlib
 import io
-import json
 import os
-import secrets
-import socket
-import time
-import uuid
 from pathlib import Path
-from typing import Optional
+import secrets
+import shutil
+import socket
+import subprocess
+import time
 
 import qrcode
-from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi import FastAPI, HTTPException, Request, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 ROOT = Path(__file__).resolve().parent
-DATA_DIR = Path(os.environ.get("LOCALBRIDGE_DATA", str(Path.home() / "Downloads" / "LocalBridge"))).expanduser()
-PARTS_DIR = DATA_DIR / ".parts"
-DATA_DIR.mkdir(parents=True, exist_ok=True)
-PARTS_DIR.mkdir(parents=True, exist_ok=True)
-TOKEN_FILE = ROOT / ".access_token"
-if TOKEN_FILE.exists():
-    TOKEN = TOKEN_FILE.read_text().strip()
-else:
-    TOKEN = secrets.token_urlsafe(32)
-    TOKEN_FILE.write_text(TOKEN)
-    TOKEN_FILE.chmod(0o600)
-
-CHUNK_SIZE = 1024 * 1024
-MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024
-app = FastAPI(title="LocalBridge", version="0.3.0", docs_url=None, redoc_url=None)
+DATA = Path(os.getenv("LOCALBRIDGE_DATA", "~/Downloads/LocalBridge")).expanduser()
+DATA.mkdir(parents=True, exist_ok=True)
+CHUNK = 1048576
+VERSION = "0.4.0-alpha"
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+host_key = secrets.token_urlsafe()
+session = {}
+files = {}
 
 
-class NewTransfer(BaseModel):
-    filename: str = Field(min_length=1, max_length=240)
-    size: int = Field(gt=0, le=MAX_FILE_SIZE)
-    chunk_size: int = Field(default=CHUNK_SIZE, ge=65536, le=CHUNK_SIZE)
+def require(condition, status=403, message="Access denied"):
+    if not condition:
+        raise HTTPException(status, message)
 
 
-def require_token(token: Optional[str]) -> None:
-    if not token or not secrets.compare_digest(token, TOKEN):
-        raise HTTPException(401, "Missing or invalid access token. Scan the latest QR code.")
+def reset():
+    for f in files.values():
+        f["part"].unlink(missing_ok=True)
+    files.clear()
+    session.clear()
 
 
-def safe_filename(value: str) -> str:
-    name = Path(value.replace("\\\\", "/")).name
-    name = "".join(c for c in name if c.isprintable() and c not in "/\\\\").strip().strip(".")
-    if not name or name in {".", ".."}:
-        raise HTTPException(400, "Invalid filename")
-    return name[:180]
+def expire():
+    if session.get("until", 0) <= time.monotonic():
+        reset()
 
 
-def transfer_path(transfer_id: str) -> Path:
-    try:
-        uuid.UUID(transfer_id)
-    except ValueError:
-        raise HTTPException(400, "Invalid transfer ID")
-    return PARTS_DIR / f"{transfer_id}.json"
+def host(r):
+    return (r.client.host in ("127.0.0.1", "::1")
+            and r.url.hostname in ("localhost", "127.0.0.1", "::1"))
 
 
-def load_transfer(transfer_id: str) -> dict:
-    path = transfer_path(transfer_id)
-    if not path.exists():
-        raise HTTPException(404, "Transfer not found")
-    return json.loads(path.read_text())
+def role(r, key=None):
+    expire()
+    key = key or r.headers.get("X-Bridge", "")
+    if host(r) and key == host_key:
+        return "host"
+    require(key and key == session.get("guest"), 401, "Scan a fresh code on the laptop")
+    return "guest"
 
 
-def save_transfer(transfer_id: str, data: dict) -> None:
-    path = transfer_path(transfer_id)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data))
-    tmp.replace(path)
+def connected(r, key=None):
+    who = role(r, key)
+    require(session.get("approved"), 409, "Waiting for laptop approval")
+    return who
 
 
-def lan_ips() -> list[str]:
-    found: set[str] = set()
-    try:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        sock.connect(("192.0.2.1", 80))
-        found.add(sock.getsockname()[0])
-        sock.close()
-    except OSError:
-        pass
-    try:
-        for item in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            ip = item[4][0]
-            if not ip.startswith("127."):
-                found.add(ip)
-    except OSError:
-        pass
-    return sorted(found)
+@app.middleware("http")
+async def headers(request, call_next):
+    result = await call_next(request)
+    result.headers["Cache-Control"] = "no-store"
+    result.headers["X-Content-Type-Options"] = "nosniff"
+    result.headers["Content-Security-Policy"] = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'"
+    return result
 
 
-@app.get("/", response_class=HTMLResponse)
-def home() -> str:
-    return (ROOT / "index.html").read_text()
+@app.get("/")
+async def home():
+    return FileResponse(ROOT / "index.html")
+
+
+@app.get("/client.js")
+async def client():
+    return FileResponse(ROOT / "client.js")
+
+
+@app.get("/sha256.js")
+async def sha():
+    return FileResponse(ROOT / "build/sha256.min.js")
 
 
 @app.get("/health")
-def health() -> dict:
-    return {"status": "ok", "version": "0.3.0"}
+async def health():
+    return {"status": "ok", "version": VERSION}
 
 
-@app.get("/api/info")
-def info() -> dict:
-    return {"version": "0.3.0", "chunk_size": CHUNK_SIZE, "max_file_size": MAX_FILE_SIZE, "ips": lan_ips()}
+def address():
+    if os.getenv("LOCALBRIDGE_IP"):
+        return os.environ["LOCALBRIDGE_IP"]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 80))
+            return sock.getsockname()[0]
+    except OSError:
+        ips = subprocess.check_output(["hostname", "-I"], text=True).split()
+        return next((ip for ip in ips if "." in ip), "")
 
 
-@app.get("/api/pairing")
-def pairing() -> dict:
-    addresses = lan_ips()
-    if not addresses:
-        raise HTTPException(503, "No LAN address found. Connect the laptop to Wi-Fi or a phone hotspot.")
-    url = f"http://{addresses[0]}:8000/?token={TOKEN}"
-    image = qrcode.make(url)
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    import base64
-    return {"url": url, "token": TOKEN, "qr": "data:image/png;base64," + base64.b64encode(buffer.getvalue()).decode(), "ips": addresses}
+@app.get("/api/host")
+async def bootstrap(request: Request):
+    require(host(request))
+    return {"key": host_key}
 
 
-@app.post("/api/transfers")
-def create_transfer(body: NewTransfer, x_localbridge_token: Optional[str] = Header(default=None)) -> dict:
-    require_token(x_localbridge_token)
-    transfer_id = str(uuid.uuid4())
-    total = (body.size + body.chunk_size - 1) // body.chunk_size
-    metadata = {"id": transfer_id, "filename": safe_filename(body.filename), "size": body.size,
-                "chunk_size": body.chunk_size, "total": total, "received": [], "created": time.time(),
-                "status": "uploading"}
-    (PARTS_DIR / transfer_id).mkdir(mode=0o700, exist_ok=True)
-    save_transfer(transfer_id, metadata)
-    return {"transfer_id": transfer_id, "total_chunks": total, "chunk_size": body.chunk_size}
+@app.post("/api/code")
+async def code(request: Request):
+    require(role(request) == "host" and not session.get("guest"))
+    ip = address()
+    require(ip, 503, "Connect to Wi-Fi or set LOCALBRIDGE_IP")
+    pin = secrets.token_urlsafe()
+    session.update(pin=pin, until=time.monotonic()+120)
+    url = f"http://{ip}:{request.url.port or 80}/#join={pin}"
+    buf = io.BytesIO()
+    qrcode.make(url).save(buf, format="PNG")
+    return {"url": url, "image": base64.b64encode(buf.getvalue()).decode()}
 
 
-@app.put("/api/transfers/{transfer_id}/chunks/{index}")
-async def put_chunk(transfer_id: str, index: int, request: Request,
-                    x_localbridge_token: Optional[str] = Header(default=None)) -> dict:
-    require_token(x_localbridge_token)
-    meta = load_transfer(transfer_id)
-    if meta["status"] != "uploading":
-        raise HTTPException(409, "Transfer is not accepting chunks")
-    if index < 0 or index >= meta["total"]:
-        raise HTTPException(400, "Invalid chunk index")
-    expected = min(meta["chunk_size"], meta["size"] - index * meta["chunk_size"])
-    data = await request.body()
-    if len(data) != expected:
-        raise HTTPException(400, f"Expected {expected} bytes, received {len(data)}")
-    folder = PARTS_DIR / transfer_id
-    temp = folder / f"{index}.tmp"
-    temp.write_bytes(data)
-    temp.replace(folder / f"{index}.bin")
-    if index not in meta["received"]:
-        meta["received"].append(index)
-        meta["received"].sort()
-        save_transfer(transfer_id, meta)
-    return {"received": index, "received_count": len(meta["received"]), "total_chunks": meta["total"]}
+@app.post("/api/join")
+async def join(request: Request):
+    expire()
+    pin = request.headers.get("X-Join")
+    require(pin and pin == session.get("pin"), 403, "Code expired or used. Generate another on the laptop.")
+    session.pop("pin")
+    session.update(pair_id=secrets.token_hex(12), guest=secrets.token_urlsafe(), ip=request.client.host,
+                   until=time.monotonic()+120, approved=False)
+    return {"key": session["guest"]}
 
 
-@app.get("/api/transfers/{transfer_id}")
-def transfer_status(transfer_id: str, x_localbridge_token: Optional[str] = Header(default=None)) -> dict:
-    require_token(x_localbridge_token)
-    meta = load_transfer(transfer_id)
-    return {"transfer_id": transfer_id, "filename": meta["filename"], "size": meta["size"],
-            "received": meta["received"], "total_chunks": meta["total"], "status": meta["status"]}
+@app.post("/api/approve")
+async def approve(request: Request):
+    require(role(request) == "host" and session.get("guest") and not session["approved"])
+    require(request.headers.get("X-Pair")==session["pair_id"],409,"Pairing changed")
+    session.update(approved=True, until=time.monotonic()+3600)
+    return {}
 
 
-@app.post("/api/transfers/{transfer_id}/complete")
-def complete_transfer(transfer_id: str, x_localbridge_token: Optional[str] = Header(default=None)) -> dict:
-    require_token(x_localbridge_token)
-    meta = load_transfer(transfer_id)
-    if meta["status"] == "complete":
-        return {"status": "complete", "filename": meta["saved_as"], "sha256": meta["sha256"]}
-    if len(meta["received"]) != meta["total"]:
-        raise HTTPException(409, "Some chunks are missing")
-    folder = PARTS_DIR / transfer_id
-    temp_output = folder / "assembled.tmp"
-    digest = hashlib.sha256()
-    with temp_output.open("wb") as output:
-        for index in range(meta["total"]):
-            part = folder / f"{index}.bin"
-            if not part.exists():
-                raise HTTPException(409, f"Chunk {index} is missing")
-            block = part.read_bytes()
-            digest.update(block)
-            output.write(block)
-    destination = DATA_DIR / meta["filename"]
-    stem, suffix, count = destination.stem, destination.suffix, 1
-    while destination.exists():
-        destination = DATA_DIR / f"{stem} ({count}){suffix}"
-        count += 1
-    temp_output.replace(destination)
-    meta.update(status="complete", saved_as=destination.name, sha256=digest.hexdigest(), completed=time.time())
-    save_transfer(transfer_id, meta)
-    for part in folder.glob("*.bin"):
-        part.unlink(missing_ok=True)
-    return {"status": "complete", "filename": destination.name, "sha256": digest.hexdigest()}
+@app.post("/api/disconnect")
+async def disconnect(request: Request):
+    role(request)
+    reset()
+    return {}
 
 
-@app.get("/api/files")
-def list_files(x_localbridge_token: Optional[str] = Header(default=None)) -> dict:
-    require_token(x_localbridge_token)
+@app.get("/api/state")
+async def state(request: Request):
+    who = role(request)
     items = []
-    for path in sorted(DATA_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if path.is_file() and not path.name.startswith("."):
-            stat = path.stat()
-            items.append({"name": path.name, "size": stat.st_size, "modified": stat.st_mtime})
-    return {"files": items}
+    if session.get("approved"):
+        for uid, f in files.items():
+            items.append(dict(id=uid, outgoing=f["sender"] == who,
+                              **{k: f[k] for k in ("name","size","offset","status","sha256")}))
+    return dict(pair_id=session.get("pair_id"),peer=session.get("ip"), approved=session.get("approved",False),
+                hasCode="pin" in session, files=items)
 
 
-@app.get("/api/files/{filename}")
-def download_file(filename: str, x_localbridge_token: Optional[str] = Header(default=None)):
-    require_token(x_localbridge_token)
-    name = safe_filename(filename)
-    path = (DATA_DIR / name).resolve()
-    if path.parent != DATA_DIR.resolve() or not path.is_file():
-        raise HTTPException(404, "File not found")
-    return FileResponse(path, filename=path.name, media_type="application/octet-stream")
+class Offer(BaseModel):
+    name: str = Field(min_length=1, max_length=180)
+    size: int = Field(ge=0, le=2**31)
+    sha256: str = Field(pattern="^[0-9a-f]{64}$")
+
+
+@app.post("/api/offers")
+async def offer(body: Offer, request: Request):
+    who = connected(request)
+    require(request.headers.get("X-Pair")==session["pair_id"],409,"Pairing changed")
+    require(len(files)<100, 429, "Reconnect to start a new session")
+    name = body.name
+    require(name.isprintable() and not name.startswith(".") and "/" not in name
+            and chr(92) not in name and len(name.encode()) <= 200, 400, "Rename the file")
+    uid = secrets.token_hex(16)
+    files[uid] = dict(**body.model_dump(), sender=who, offset=0, status="pending",
+                      part=DATA / (".lb-"+uid), digest=hashlib.sha256())
+    return {"id": uid}
+
+
+def lookup(uid):
+    require(uid in files, 404, "Unknown transfer")
+    return files[uid]
+
+
+@app.post("/api/offers/{uid}/{action}")
+async def decide(uid: str, action: str, request: Request):
+    who = connected(request)
+    f = lookup(uid)
+    require(f["status"] in ("pending", "sending"), 409)
+    if action == "cancel":
+        f["part"].unlink(missing_ok=True)
+        f["status"] = "cancelled"
+    else:
+        require(who != f["sender"] and f["status"] == "pending")
+        require(action in ("accept","decline"), 400)
+        if action == "accept":
+            reserved = sum(x["size"]-x["offset"] for x in files.values() if x["status"]=="sending")
+            require(shutil.disk_usage(DATA).free > reserved+f["size"], 507, "Insufficient disk space")
+            f["part"].touch(mode=0o600, exist_ok=False)
+            f["status"] = "sending"
+        else:
+            f["status"] = "declined"
+    return {}
+
+
+def publish(f):
+    if f["digest"].hexdigest() != f["sha256"]:
+        f["status"] = "corrupt"
+        f["part"].unlink()
+        raise HTTPException(422, "Checksum mismatch")
+    target = DATA / f["name"]
+    for n in range(10000):
+        dest = target if not n else DATA / f"{target.stem} ({n}){target.suffix}"
+        try:
+            os.link(f["part"], dest)
+        except FileExistsError:
+            continue
+        f.update(path=dest, name=dest.name, status="ready", inode=dest.stat().st_ino)
+        f["part"].unlink()
+        return
+    raise HTTPException(409, "Rename the file")
+
+
+@app.put("/api/offers/{uid}")
+async def upload(uid: str, offset: int, request: Request):
+    who = connected(request)
+    f = lookup(uid)
+    require(who == f["sender"])
+    expected = min(CHUNK, f["size"]-offset)
+    require(0 <= offset <= f["size"] and request.headers.get("content-length")==str(expected), 400)
+    data = bytearray()
+    async for block in request.stream():
+        require(len(data)+len(block)<=expected, 413)
+        data.extend(block)
+    # Recheck after the last await. State changes run on one event loop.
+    require(connected(request)==who and lookup(uid) is f)
+    require(f["status"]=="sending" and offset==f["offset"] and len(data)==expected, 409)
+    with f["part"].open("r+b") as out:
+        out.seek(offset)
+        out.write(data)
+    f["digest"].update(data)
+    f["offset"] += expected
+    if f["offset"] == f["size"]:
+        publish(f)
+    return {"offset": f["offset"], "status": f["status"]}
+
+
+@app.post("/api/download")
+async def download_cookie(request: Request, response: Response):
+    connected(request)
+    response.set_cookie("lb_download", request.headers["X-Bridge"], httponly=True,
+                        samesite="strict", path="/download", max_age=60)
+    return {}
+
+
+@app.get("/download/{uid}")
+async def download(uid: str, request: Request):
+    connected(request, request.cookies.get("lb_download"))
+    f = lookup(uid)
+    require(f["status"]=="ready",409)
+    p = f["path"]
+    require(p.is_file() and not p.is_symlink() and p.stat().st_ino==f["inode"],404)
+    return FileResponse(p, filename=f["name"], media_type="application/octet-stream")
