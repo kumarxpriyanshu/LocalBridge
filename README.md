@@ -15,7 +15,7 @@ See [Chrome setup](docs/CHROME.md) for one-time registration on Ubuntu or Window
 | [extension](extension) | Chrome toolbar and background worker |
 | [native](native) | Per-user registration and helper lifecycle |
 | [app.py](app.py), [index.html](index.html), [client.js](client.js) | Local transfer API and browser interface |
-| [site](site) | Public setup page. Follow the [Cloudflare Pages guide](docs/DEPLOYMENT.md) to publish this directory only. |
+| [site](site) | Setup page for new users. |
 | [tests](tests) | API, worker, native host and browser checks |
 
 ## Manual Ubuntu setup

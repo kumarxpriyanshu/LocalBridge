@@ -47,4 +47,4 @@ CHROMIUM=/path/to/chromium .venv/bin/python tests/native_flow.py
 CHROMIUM=/path/to/chrome-for-testing .venv/bin/python tests/extension_flow.py
 ```
 
-Before distribution, test real toolbar clicks, camera scans, Chrome restart, shutdown and downloads on physical devices. Add authenticated encryption and signed installers. Package only extension/ for the Web Store. Align the Chrome Web Store ID with the helper allowlist, development public key and tests before releasing.
+Physical testing still needs to cover toolbar clicks, camera scans, Chrome restarts, shutdown and mobile downloads. HTTP transfers remain unencrypted.
