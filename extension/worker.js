@@ -53,7 +53,7 @@ function start() {
       stop();
       return;
     }
-    url = 'http://127.0.0.1:' + msg.port + '/';
+    url = (msg.tls === true ? 'https' : 'http') + '://127.0.0.1:' + msg.port + '/';
     chrome.action.setBadgeText({text:'ON'});
     try { await openSession(); }
     catch { problem = 'Unable to open the sharing tab.'; stop(); }

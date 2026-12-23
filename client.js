@@ -8,7 +8,8 @@ async function api(path, method='GET', body, headers={}) {
   const r = await fetch('/api/'+path, {method,body,headers:{'X-Bridge':key,...headers}});
   if(!r.ok) {
     const d = await r.json().catch(()=>({}));
-    throw Error(typeof d.detail==='string' ? d.detail : 'Request failed ('+r.status+')');
+    const detail = Array.isArray(d.detail) ? d.detail[0]?.msg : d.detail;
+    throw Error(detail || 'Request failed ('+r.status+')');
   }
   return r.json();
 }
@@ -100,7 +101,7 @@ async function pump(f) {
 }
 function row(f) {
   const el=node('article','');
-  const label={ready:'Saved on laptop',pending:f.outgoing?'Awaiting acceptance':'Incoming offer',sending:'Transferring'};
+  const label={failed:'Storage error. Send again.',corrupt:'Checksum mismatch. Send again.',ready:'Saved on laptop',pending:f.outgoing?'Awaiting acceptance':'Incoming offer',sending:'Transferring'};
   el.append(node('strong',(f.outgoing?'↑ ':'↓ ')+f.name),node('p',f.size.toLocaleString()+' bytes · '+(label[f.status]||f.status)));
   const action=a=>()=>api('offers/'+f.id+'/'+a,'POST');
   if(f.status==='pending' && !f.outgoing) {
@@ -128,7 +129,7 @@ function row(f) {
   if(f.status==='sending'||(f.status==='pending'&&f.outgoing)) el.append(button('Cancel',action('cancel'),true));
   if(f.status==='ready') {
     el.append(button('Download',async()=>{
-      await api('download','POST');
+      await api('download/'+f.id,'POST');
       location.assign('/download/'+f.id);
     }));
     const details=node('details','');
@@ -162,6 +163,10 @@ async function poll() {
   } catch(e) {
     report(e);
     if(e.message.includes('Scan a fresh')) {
+      sessionStorage.removeItem('lb_guest');
+      sources.clear();
+      $('rows').replaceChildren();
+      $('pick').value='';
       $('send').hidden=$('activity').hidden=true;
       $('pair').textContent='Session ended. Scan a new QR code.';
       $('title').textContent='Disconnected';
@@ -173,12 +178,13 @@ async function poll() {
 async function start() {
   const pin=new URLSearchParams(location.hash.slice(1)).get('join');
   history.replaceState({},'',location.pathname);
+  if(location.protocol==='https:') $('privacy').textContent='HTTPS connection. Completed files stay on the laptop.';
   if(pin) {
     key=(await api('join','POST',null,{'X-Join':pin})).key;
     sessionStorage.setItem('lb_guest',key);
   } else if(local) {
     key=(await api('host')).key;
-    if(!(await api('state')).peer) await generate();
+    if(!(await api('state')).peer) await generate().catch(report);
   } else key=sessionStorage.getItem('lb_guest')||'';
   await poll();
 }

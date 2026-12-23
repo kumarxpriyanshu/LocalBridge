@@ -7,7 +7,12 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
-import subprocess
+import ipaddress
+import stat
+from contextlib import suppress
+from urllib.parse import quote
+from fastapi.responses import StreamingResponse
+import asyncio
 import time
 
 import qrcode
@@ -31,9 +36,14 @@ def require(condition, status=403, message="Access denied"):
         raise HTTPException(status, message)
 
 
+def discard(f):
+    with suppress(OSError):
+        f["part"].unlink(missing_ok=True)
+
+
 def reset():
     for f in files.values():
-        f["part"].unlink(missing_ok=True)
+        discard(f)
     files.clear()
     session.clear()
 
@@ -65,6 +75,10 @@ def connected(r, key=None):
 
 @app.middleware("http")
 async def headers(request, call_next):
+    if request.url.path == "/api/offers" and request.method == "POST":
+        length = request.headers.get("content-length", "")
+        if not length.isdecimal() or len(length)>5 or int(length)>4096:
+            return Response(status_code=413)
     result = await call_next(request)
     result.headers["Cache-Control"] = "no-store"
     result.headers["X-Content-Type-Options"] = "nosniff"
@@ -93,15 +107,22 @@ async def health():
 
 
 def address():
-    if os.getenv("LOCALBRIDGE_IP"):
-        return os.environ["LOCALBRIDGE_IP"]
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sock.connect(("192.0.2.1", 80))
-            return sock.getsockname()[0]
-    except OSError:
-        ips = subprocess.check_output(["hostname", "-I"], text=True).split()
-        return next((ip for ip in ips if "." in ip), "")
+    candidate = os.getenv("LOCALBRIDGE_IP")
+    if candidate:
+        try:
+            return str(ipaddress.IPv4Address(candidate))
+        except ValueError:
+            return ""
+    import psutil
+    addresses = [a.address for group in psutil.net_if_addrs().values() for a in group
+                 if a.family == socket.AF_INET and ipaddress.ip_address(a.address).is_private
+                 and not ipaddress.ip_address(a.address).is_loopback]
+    with suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.connect(("192.0.2.1", 80))
+        primary = sock.getsockname()[0]
+        if primary in addresses:
+            return primary
+    return next(iter(addresses), "")
 
 
 @app.get("/api/host")
@@ -117,7 +138,9 @@ async def code(request: Request):
     require(ip, 503, "Connect to Wi-Fi or set LOCALBRIDGE_IP")
     pin = secrets.token_urlsafe()
     session.update(pin=pin, until=time.monotonic()+120)
-    url = f"http://{ip}:{request.url.port or 80}/#join={pin}"
+    scheme = request.url.scheme
+    port = request.url.port or (443 if scheme == "https" else 80)
+    url = f"{scheme}://{ip}:{port}/#join={pin}"
     buf = io.BytesIO()
     qrcode.make(url).save(buf, format="PNG")
     return {"url": url, "image": base64.b64encode(buf.getvalue()).decode()}
@@ -175,6 +198,10 @@ async def offer(body: Offer, request: Request):
     name = body.name
     require(name.isprintable() and not name.startswith(".") and "/" not in name
             and chr(92) not in name and len(name.encode()) <= 200, 400, "Rename the file")
+    reserved = {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    reserved.update(prefix+n for prefix in ("COM","LPT") for n in "0123456789¹²³")
+    require(not any(c in name for c in '<>:"|?*') and not name.endswith((" ", "."))
+            and name.split(".")[0].rstrip().upper() not in reserved, 400, "Rename the file")
     uid = secrets.token_hex(16)
     files[uid] = dict(**body.model_dump(), sender=who, offset=0, status="pending",
                       part=DATA / (".lb-"+uid), digest=hashlib.sha256())
@@ -192,7 +219,7 @@ async def decide(uid: str, action: str, request: Request):
     f = lookup(uid)
     require(f["status"] in ("pending", "sending"), 409)
     if action == "cancel":
-        f["part"].unlink(missing_ok=True)
+        discard(f)
         f["status"] = "cancelled"
     else:
         require(who != f["sender"] and f["status"] == "pending")
@@ -200,11 +227,18 @@ async def decide(uid: str, action: str, request: Request):
         if action == "accept":
             reserved = sum(x["size"]-x["offset"] for x in files.values() if x["status"]=="sending")
             require(shutil.disk_usage(DATA).free > reserved+f["size"], 507, "Insufficient disk space")
-            f["part"].touch(mode=0o600, exist_ok=False)
+            try:
+                f["part"].touch(mode=0o600, exist_ok=False)
+            except OSError:
+                raise HTTPException(507, "Cannot write to the laptop's download folder")
             f["status"] = "sending"
         else:
             f["status"] = "declined"
     return {}
+
+
+def identity(info):
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
 def publish(f):
@@ -219,10 +253,13 @@ def publish(f):
             os.link(f["part"], dest)
         except FileExistsError:
             continue
-        f.update(path=dest, name=dest.name, status="ready", inode=dest.stat().st_ino)
-        f["part"].unlink()
+        discard(f)
+        # Windows path stats and handle stats can report different file IDs.
+        with dest.open("rb") as saved:
+            f.update(path=dest, name=dest.name, status="ready", version=identity(dest.lstat()),
+                     handle_version=identity(os.fstat(saved.fileno())))
         return
-    raise HTTPException(409, "Rename the file")
+    raise OSError("Too many duplicate filenames")
 
 
 @app.put("/api/offers/{uid}")
@@ -239,29 +276,70 @@ async def upload(uid: str, offset: int, request: Request):
     # Recheck after the last await. State changes run on one event loop.
     require(connected(request)==who and lookup(uid) is f)
     require(f["status"]=="sending" and offset==f["offset"] and len(data)==expected, 409)
-    with f["part"].open("r+b") as out:
-        out.seek(offset)
-        out.write(data)
-    f["digest"].update(data)
-    f["offset"] += expected
-    if f["offset"] == f["size"]:
-        publish(f)
+    try:
+        with f["part"].open("r+b") as out:
+            out.seek(offset)
+            out.write(data)
+        f["digest"].update(data)
+        f["offset"] += expected
+        if f["offset"] == f["size"]:
+            publish(f)
+    except OSError:
+        f["status"] = "failed"
+        discard(f)
+        raise HTTPException(507, "Could not save the file. Check laptop storage and send again.")
     return {"offset": f["offset"], "status": f["status"]}
 
 
-@app.post("/api/download")
-async def download_cookie(request: Request, response: Response):
-    connected(request)
-    response.set_cookie("lb_download", request.headers["X-Bridge"], httponly=True,
-                        samesite="strict", path="/download", max_age=60)
+@app.post("/api/download/{uid}")
+async def download_cookie(uid: str, request: Request, response: Response):
+    who = connected(request)
+    f = lookup(uid)
+    require(f["status"] == "ready", 409)
+    ticket = secrets.token_urlsafe()
+    f.setdefault("tickets", {})[who] = (ticket, time.monotonic() + 60)
+    response.set_cookie("lb_download", ticket, httponly=True, secure=request.url.scheme=="https",
+                        samesite="strict", path=f"/download/{uid}", max_age=60)
     return {}
 
 
 @app.get("/download/{uid}")
 async def download(uid: str, request: Request):
-    connected(request, request.cookies.get("lb_download"))
+    expire()
     f = lookup(uid)
+    if request.headers.get("X-Bridge"):
+        connected(request)
+    else:
+        ticket = request.cookies.get("lb_download")
+        tickets = f.get("tickets", {})
+        who = next((role for role, (value, until) in tickets.items()
+                    if value == ticket and until > time.monotonic()), None)
+        require(who is not None, 401, "Request a new download")
+        del tickets[who]
     require(f["status"]=="ready",409)
     p = f["path"]
-    require(p.is_file() and not p.is_symlink() and p.stat().st_ino==f["inode"],404)
-    return FileResponse(p, filename=f["name"], media_type="application/octet-stream")
+    # Only serve the exact file version approved for this session.
+    try:
+        info = p.lstat()
+        require(stat.S_ISREG(info.st_mode) and identity(info) == f["version"], 404)
+        source = p.open("rb")
+    except OSError:
+        raise HTTPException(404, "File unavailable")
+    if identity(os.fstat(source.fileno())) != f["handle_version"]:
+        source.close()
+        raise HTTPException(404, "File changed")
+
+    async def chunks():
+        with source:
+            while True:
+                block = await asyncio.to_thread(source.read, 256 * 1024)
+                if not block:
+                    break
+                if identity(os.fstat(source.fileno())) != f["handle_version"]:
+                    break
+                yield block
+
+    return StreamingResponse(chunks(), media_type="application/octet-stream", headers={
+        "Content-Length": str(f["size"]),
+        "Content-Disposition": "attachment; filename*=UTF-8''" + quote(p.name, safe=""),
+    })

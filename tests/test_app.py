@@ -23,7 +23,7 @@ def clients():
     guest.headers["X-Bridge"] = guest.post("/api/join", headers=header).json()["key"]
     assert guest.post("/api/join",headers=header).status_code == 403
     assert guest.post("/api/approve").status_code == 403
-    assert guest.post("/api/download").status_code == 409
+    assert guest.post("/api/download/absent").status_code == 409
     host.headers["X-Pair"] = guest.headers["X-Pair"] = host.get("/api/state").json()["pair_id"]
     host.post("/api/approve").raise_for_status()
     return host,guest
@@ -62,7 +62,7 @@ def test_transfer(reverse):
     sender.put(url+f"?offset={offset}",content=data[offset:]).raise_for_status()
     assert old.read_bytes()==b"existing"
     download = url.replace("/api/offers","/download")
-    receiver.post("/api/download").raise_for_status()
+    receiver.post("/api"+download).raise_for_status()
     assert receiver.get(download).content==data
     host.post("/api/disconnect").raise_for_status()
     assert guest.get("/api/state").status_code==401
@@ -80,3 +80,57 @@ def test_decline_corruption_and_expiry():
     assert not list(app.DATA.iterdir())
     app.session["until"]=0
     assert g.get("/api/state").status_code==401
+
+
+def test_modified_file_is_no_longer_shared():
+    laptop, phone = clients()
+    url = offer(laptop, b"abc")
+    phone.post(url + "/accept").raise_for_status()
+    laptop.put(url + "?offset=0", content=b"abc").raise_for_status()
+    (app.DATA / "a.bin").write_bytes(b"new private contents")
+    assert phone.get(url.replace("/api/offers", "/download")).status_code == 404
+
+
+@pytest.mark.parametrize("name", ["CON.txt", "a:b", "file.", "foo ", "a?.txt"])
+def test_portable_names(name):
+    laptop, _ = clients()
+    result = laptop.post("/api/offers", json={"name": name, "size": 0, "sha256": "0"*64})
+    assert result.status_code == 400
+
+
+def test_empty_file():
+    laptop, phone = clients()
+    url = offer(phone, b"")
+    laptop.post(url + "/accept").raise_for_status()
+    phone.put(url + "?offset=0", content=b"").raise_for_status()
+    assert (app.DATA / "a.bin").read_bytes() == b""
+
+
+def test_upload_write_failure(monkeypatch):
+    laptop, phone = clients()
+    url = offer(phone, b"test")
+    laptop.post(url + "/accept").raise_for_status()
+    def fail(*args):
+        raise OSError("storage error")
+    monkeypatch.setattr(app.os, "link", fail)
+    assert phone.put(url + "?offset=0", content=b"test").status_code == 507
+    assert not list(app.DATA.iterdir())
+    assert laptop.get("/api/state").json()["files"][0]["status"] == "failed"
+
+
+def test_download_ticket_is_single_use():
+    laptop, phone = clients()
+    url = offer(laptop, b"abc")
+    phone.post(url + "/accept").raise_for_status()
+    laptop.put(url + "?offset=0", content=b"abc").raise_for_status()
+    path = url.replace("/api/offers", "/download")
+    phone.post("/api"+path).raise_for_status()
+    assert phone.cookies["lb_download"] != phone.headers.pop("X-Bridge")
+    assert phone.get(path).content == b"abc"
+    assert phone.get(path).status_code == 401
+
+
+def test_secure_pairing_url():
+    host = TestClient(app.app, base_url="https://127.0.0.1:9234", client=("127.0.0.1", 1234))
+    host.headers["X-Bridge"] = host.get("/api/host").json()["key"]
+    assert host.post("/api/code").json()["url"].startswith("https://192.168.1.9:9234/#join=")
