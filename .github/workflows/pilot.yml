@@ -1,0 +1,28 @@
+name: LocalBridge checks
+on:
+  push:
+    branches: [main, qa/production-checks]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: bash scripts/install.sh
+      - run: bash scripts/check.sh
+      - run: |
+          .venv/bin/python -m pip install playwright
+          .venv/bin/python -m playwright install --with-deps chromium
+          echo "CHROMIUM=$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')" >> "$GITHUB_ENV"
+      - run: .venv/bin/python tests/native_flow.py
+      - run: .venv/bin/python tests/extension_flow.py
