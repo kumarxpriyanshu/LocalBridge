@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.getenv("LOCALBRIDGE_DATA", "~/Downloads/LocalBridge")).expanduser()
 DATA.mkdir(parents=True, exist_ok=True)
 CHUNK = 1048576
-VERSION = "0.4.0-alpha"
+VERSION = "0.5.0-alpha"
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 host_key = secrets.token_urlsafe()
 session = {}

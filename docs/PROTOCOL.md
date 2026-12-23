@@ -1,4 +1,4 @@
-# LAN API 0.4 alpha
+# LAN API 0.5 alpha
 
 Each browser sends its own X-Bridge header. The host must also use a loopback address and localhost or a loopback Host header. All paths below are relative to /api except /download and /health.
 

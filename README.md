@@ -1,10 +1,24 @@
-# LocalBridge 0.4.0-alpha
+# LocalBridge 0.5.0-alpha
 
 Exchange files between a laptop and one guest browser over a private hotspot or Wi-Fi. The laptop hosts the session and saves every completed file. The phone can send files or accept offers and tap Download.
 
 **Private testing only.** HTTP exposes file contents and credentials to anyone able to intercept traffic. Use a trusted network and nonsensitive test data. Never expose this service to the internet or run it behind a proxy. Anyone with local access to the host service over loopback can control it.
 
-## Ubuntu setup
+## Chrome extension
+
+See [Chrome setup](docs/CHROME.md) for one-time registration on Ubuntu or Windows. After setup, click **Start sharing** in the extension. Chrome starts the server on an available port.
+
+## Repository guide
+
+| Path | Purpose |
+| --- | --- |
+| [extension](extension) | Chrome toolbar and background worker |
+| [native](native) | Per-user registration and helper lifecycle |
+| [app.py](app.py), [index.html](index.html), [client.js](client.js) | Local transfer API and browser interface |
+| [site](site) | Public setup page. Follow the [Cloudflare Pages guide](docs/DEPLOYMENT.md) to publish this directory only. |
+| [tests](tests) | API, worker, native host and browser checks |
+
+## Manual Ubuntu setup
 
 Stop older LocalBridge servers with Ctrl+C first. Install Git, Python 3.11+ and venv. From this checkout, run once with internet access
 
@@ -34,6 +48,8 @@ If the QR picks a VPN or another interface, check `hostname -I` and run `LOCALBR
 - This alpha replaces the previous API. Older clients and transfer manifests are incompatible. Files already on disk remain private to the laptop unless offered again.
 
 ## Tests
+
+After Ubuntu setup, run `bash scripts/check.sh` with Node.js installed for API and JavaScript checks. See [Chrome tests](docs/CHROME.md#linux-tests) for the helper and extension workflows.
 
 ```bash
 .venv/bin/python -m pytest -q tests/test_app.py
