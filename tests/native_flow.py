@@ -19,7 +19,8 @@ def send(process, command):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
-        args=[sys.executable,"native/register.py","--profile-root",temp]
+        setup = [os.environ["LB_BUNDLE"]] if os.getenv("LB_BUNDLE") else [sys.executable,"native/register.py"]
+        args=setup+["--profile-root",temp]
         subprocess.run(args,check=True)
         path=Path(temp)/"NativeMessagingHosts/org.localbridge.host.json"
         manifest=json.loads(path.read_text())
@@ -41,5 +42,6 @@ if __name__ == "__main__":
             proc.stdin.close()
             proc.wait(timeout=8)
         subprocess.run(args+["--remove"],check=True)
-        assert not path.exists() and not Path(host).exists()
+        assert not path.exists()
+        assert Path(host).exists() == bool(os.getenv("LB_BUNDLE"))
         print("Native startup, shutdown and removal verified")

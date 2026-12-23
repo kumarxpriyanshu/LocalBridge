@@ -41,21 +41,25 @@ def register():
         manifest.unlink(missing_ok=True)
         launcher.unlink(missing_ok=True)
         return
-    if sys.prefix == sys.base_prefix:
+    bundled = getattr(sys,"frozen",False)
+    if not bundled and sys.prefix == sys.base_prefix:
         parser.error("Run with the project's .venv Python interpreter")
     location.mkdir(parents=True,exist_ok=True)
     python = sys.executable
     script = str(ROOT/"native"/"host.py")
-    if windows:
+    if bundled:
+        command = None
+    elif windows:
         if "%" in python+script:
             parser.error("Move the project to a path without percent signs")
         command = f'@echo off\n"{python}" -I "{script}" %*\n'
     else:
         command = f'#!/bin/sh\nexec {shlex.quote(python)} -I {shlex.quote(script)} "$@"\n'
-    launcher.write_text(command)
-    launcher.chmod(0o700)
+    if command:
+        launcher.write_text(command)
+        launcher.chmod(0o700)
     manifest.write_text(json.dumps(dict(name=NAME, description="LocalBridge LAN helper",
-        path=str(launcher), type="stdio", allowed_origins=[ORIGIN]),indent=2))
+        path=python if bundled else str(launcher), type="stdio", allowed_origins=[ORIGIN]),indent=2))
     if windows:
         with winreg.CreateKey(winreg.HKEY_CURRENT_USER, registry) as key:
             winreg.SetValueEx(key,"",0,winreg.REG_SZ,str(manifest))

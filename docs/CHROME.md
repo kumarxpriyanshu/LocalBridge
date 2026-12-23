@@ -133,7 +133,7 @@ The helper listens on all IPv4 interfaces. Avoid public networks and port forwar
 
 ## Linux tests
 
-Use Node.js and install Playwright into the project venv. The first test simulates Chrome events. The second runs the registered host directly. The last requires a full Chrome for Testing binary supporting extensions.
+Use Node.js and install Playwright and zxing-cpp into the project venv. The first test simulates Chrome events. The second runs the registered host directly. The last requires a full Chrome for Testing binary supporting extensions.
 
 ```bash
 node tests/worker.test.cjs

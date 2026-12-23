@@ -2,9 +2,11 @@
 
 Exchange files between a laptop and one guest browser over a private hotspot or Wi-Fi. The laptop hosts the session and saves every completed file. The phone can send files or accept offers and tap Download.
 
-**Private testing only.** HTTP exposes file contents and credentials to anyone able to intercept traffic. Use a trusted network and nonsensitive test data. Never expose this service to the internet or run it behind a proxy. Anyone with local access to the host service over loopback can control it.
+**Private testing only.** By default HTTP exposes file contents and credentials to anyone able to intercept traffic. Use a trusted network and nonsensitive test data. Never expose this service to the internet or run it behind a proxy. Anyone with local access to the host service over loopback can control it.
 
 ## Chrome extension
+
+See [portable pilot builds](docs/PILOT.md) for installation without a separate Python setup.
 
 See [Chrome setup](docs/CHROME.md) for one-time registration on Ubuntu or Windows. After setup, click **Start sharing** in the extension. Chrome starts the server on an available port.
 

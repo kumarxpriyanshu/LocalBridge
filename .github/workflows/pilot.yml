@@ -20,10 +20,22 @@ jobs:
       - run: bash scripts/check.sh
       - run: |
           .venv/bin/python -m pip install playwright zxing-cpp
-          .venv/bin/python -m playwright install --with-deps chromium
+          .venv/bin/python -m playwright install chromium --no-shell
           echo "CHROMIUM=$(.venv/bin/python -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)')" >> "$GITHUB_ENV"
       - run: .venv/bin/python tests/native_flow.py
       - run: .venv/bin/python tests/extension_flow.py
+      - run: .venv/bin/python tests/tls_flow.py
+      - run: |
+          .venv/bin/python -m pip install "pyinstaller>=6.15,<7"
+          .venv/bin/python scripts/bundle.py
+          export LB_BUNDLE="$PWD/dist/LocalBridge/LocalBridge"
+          .venv/bin/python tests/extension_flow.py
+          tar -C dist -czf LocalBridge-linux-x64.tar.gz LocalBridge
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalBridge-linux-x64
+          path: LocalBridge-linux-x64.tar.gz
+          retention-days: 7
   windows:
     runs-on: windows-latest
     timeout-minutes: 10
@@ -37,6 +49,17 @@ jobs:
           .\.venv\Scripts\python.exe -m pip install -r requirements.txt playwright zxing-cpp
           .\.venv\Scripts\python.exe -m pytest -q tests/test_app.py
       - run: |
-          .\.venv\Scripts\python.exe -m playwright install chromium
+          .\.venv\Scripts\python.exe -m playwright install chromium --no-shell
           $env:CHROMIUM = .\.venv\Scripts\python.exe -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)'
           .\.venv\Scripts\python.exe tests/extension_flow.py
+      - run: |
+          .\.venv\Scripts\python.exe -m pip install "pyinstaller>=6.15,<7"
+          .\.venv\Scripts\python.exe scripts/bundle.py
+          $env:CHROMIUM = .\.venv\Scripts\python.exe -c 'from playwright.sync_api import sync_playwright; print(sync_playwright().start().chromium.executable_path)'
+          $env:LB_BUNDLE = (Resolve-Path dist/LocalBridge/LocalBridge.exe).Path
+          .\.venv\Scripts\python.exe tests/extension_flow.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LocalBridge-windows-x64
+          path: dist/LocalBridge/
+          retention-days: 7

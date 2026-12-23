@@ -13,6 +13,8 @@ from urllib.request import urlopen
 from playwright.sync_api import sync_playwright
 
 EXT = Path(__file__).resolve().parents[1]/"extension"
+if os.getenv("LB_BUNDLE"):
+    EXT = Path(os.environ["LB_BUNDLE"]).resolve().parent / "extension"
 POPUP = "chrome-extension://ejhegmngckhbaccbgndangdmdmlldhcm/popup.html"
 
 
@@ -21,7 +23,8 @@ def run():
         profile = Path(temp)/"profile"
         if os.name == "nt" and os.getenv("RUNNER_ENVIRONMENT") != "github-hosted":
             raise RuntimeError("Use a disposable GitHub Windows runner for registration")
-        subprocess.run([sys.executable,"native/register.py","--profile-root",str(profile)],check=True)
+        setup = [os.environ["LB_BUNDLE"]] if os.getenv("LB_BUNDLE") else [sys.executable, "native/register.py"]
+        subprocess.run(setup+["--profile-root",str(profile)],check=True)
         if os.name == "nt":
             # Playwright ships Chromium, whose registry path differs from Chrome.
             subprocess.run(["reg", "copy", r"HKCU\Software\Google\Chrome\NativeMessagingHosts\org.localbridge.host",
