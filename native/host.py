@@ -40,7 +40,12 @@ def main():
             sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
         sock.bind(("0.0.0.0", 0))
         port = sock.getsockname()[1]
+        cert = os.getenv("LOCALBRIDGE_CERT")
+        key = os.getenv("LOCALBRIDGE_KEY")
+        if bool(cert) != bool(key):
+            raise RuntimeError("Configure both LOCALBRIDGE_CERT and LOCALBRIDGE_KEY")
         config = uvicorn.Config(app.app, proxy_headers=False, access_log=False,
+                                ssl_certfile=cert, ssl_keyfile=key,
                                 log_level="error", timeout_graceful_shutdown=2)
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
@@ -51,7 +56,7 @@ def main():
                 if not thread.is_alive() or time.monotonic()>deadline:
                     raise RuntimeError("Startup failed")
                 time.sleep(.03)
-            reply({"port":port})
+            reply({"port":port, "tls":bool(cert)})
             receive()  # Stop on explicit request, browser shutdown or closed pipe.
         finally:
             server.should_exit = True

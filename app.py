@@ -138,7 +138,9 @@ async def code(request: Request):
     require(ip, 503, "Connect to Wi-Fi or set LOCALBRIDGE_IP")
     pin = secrets.token_urlsafe()
     session.update(pin=pin, until=time.monotonic()+120)
-    url = f"http://{ip}:{request.url.port or 80}/#join={pin}"
+    scheme = request.url.scheme
+    port = request.url.port or (443 if scheme == "https" else 80)
+    url = f"{scheme}://{ip}:{port}/#join={pin}"
     buf = io.BytesIO()
     qrcode.make(url).save(buf, format="PNG")
     return {"url": url, "image": base64.b64encode(buf.getvalue()).decode()}
@@ -252,7 +254,10 @@ def publish(f):
         except FileExistsError:
             continue
         discard(f)
-        f.update(path=dest, name=dest.name, status="ready", version=identity(dest.stat()))
+        # Windows path stats and handle stats can report different file IDs.
+        with dest.open("rb") as saved:
+            f.update(path=dest, name=dest.name, status="ready", version=identity(dest.lstat()),
+                     handle_version=identity(os.fstat(saved.fileno())))
         return
     raise OSError("Too many duplicate filenames")
 
@@ -286,18 +291,31 @@ async def upload(uid: str, offset: int, request: Request):
     return {"offset": f["offset"], "status": f["status"]}
 
 
-@app.post("/api/download")
-async def download_cookie(request: Request, response: Response):
-    connected(request)
-    response.set_cookie("lb_download", request.headers["X-Bridge"], httponly=True,
-                        samesite="strict", path="/download", max_age=60)
+@app.post("/api/download/{uid}")
+async def download_cookie(uid: str, request: Request, response: Response):
+    who = connected(request)
+    f = lookup(uid)
+    require(f["status"] == "ready", 409)
+    ticket = secrets.token_urlsafe()
+    f.setdefault("tickets", {})[who] = (ticket, time.monotonic() + 60)
+    response.set_cookie("lb_download", ticket, httponly=True, secure=request.url.scheme=="https",
+                        samesite="strict", path=f"/download/{uid}", max_age=60)
     return {}
 
 
 @app.get("/download/{uid}")
 async def download(uid: str, request: Request):
-    connected(request, request.cookies.get("lb_download"))
+    expire()
     f = lookup(uid)
+    if request.headers.get("X-Bridge"):
+        connected(request)
+    else:
+        ticket = request.cookies.get("lb_download")
+        tickets = f.get("tickets", {})
+        who = next((role for role, (value, until) in tickets.items()
+                    if value == ticket and until > time.monotonic()), None)
+        require(who is not None, 401, "Request a new download")
+        del tickets[who]
     require(f["status"]=="ready",409)
     p = f["path"]
     # Only serve the exact file version approved for this session.
@@ -307,7 +325,7 @@ async def download(uid: str, request: Request):
         source = p.open("rb")
     except OSError:
         raise HTTPException(404, "File unavailable")
-    if identity(os.fstat(source.fileno())) != f["version"]:
+    if identity(os.fstat(source.fileno())) != f["handle_version"]:
         source.close()
         raise HTTPException(404, "File changed")
 
@@ -317,7 +335,7 @@ async def download(uid: str, request: Request):
                 block = await asyncio.to_thread(source.read, 256 * 1024)
                 if not block:
                     break
-                if identity(os.fstat(source.fileno())) != f["version"]:
+                if identity(os.fstat(source.fileno())) != f["handle_version"]:
                     break
                 yield block
 
