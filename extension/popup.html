@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>LocalBridge</title>
+<style>
+*{box-sizing:border-box}body{margin:0;width:336px;background:#f5f8f7;color:#13332e;padding:21px;font:14px/1.45 system-ui}
+header{display:flex;gap:9px;align-items:center;font-size:17px;font-weight:750}
+i{font-style:normal;color:white;background:#07685a;border-radius:10px;padding:3px 9px;font-size:20px}
+small{margin-left:auto;font-size:11px;letter-spacing:.08em;color:#50776f}
+h1{font-size:23px;letter-spacing:-.6px;margin:22px 0 4px}
+p{margin:0 0 18px;color:#465e58}button{font:bold 14px system-ui;padding:12px;width:100%;background:#07685a;color:white;border:0;border-radius:10px;cursor:pointer}
+#stop{background:#fbe5de;color:#8b3124;margin-top:8px}
+footer{margin-top:16px;font-size:12px;color:#586960}
+</style>
+<header><i>⇄</i>LocalBridge<small>0.5 ALPHA</small></header>
+<h1 id="title">Checking helper…</h1>
+<p id="note" role="status"></p>
+<button id="start" disabled>Start sharing</button>
+<button id="stop" hidden>Stop sharing</button>
+<footer>Use a trusted private network. File transfers use unencrypted HTTP.</footer>
+<script src="popup.js"></script>
+</html>

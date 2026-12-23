@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "LocalBridge",
+  "version": "0.5.0",
+  "description": "Start a local file transfer session and share with one browser on your private Wi-Fi.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0kwJpK9xKNQh5kDGiFnE4YTFjEkt4ZhWyVnfW1QVq5oi9CSZIYBmOcpvXDI5uZSR3KsXqzBzKF12iRff9YdLhKXlRRWQar9NFn7UbB+xbxGkzQaziS1UZd44F5rOWgVtdcCO+TOsaJ326aT6psL9R1H1lRCKUasbeES5gtIEtKKMbwmLr8YUvetthqeIy65Hbc3lW/enAvf9cK2XqPdC+PWIHwipFwmhGCOMlCnueL8J67olwct8muLO/fFkK06GHkveJM2CradMqZmZYeScTa08g4acMKXeOJ2qpSr4myI3lEZrADrW6Fih80O/3NXm3VMJqnd2fLezMKOEjCPHsQIDAQAB",
+  "permissions": ["nativeMessaging"],
+  "action": {"default_popup": "popup.html", "default_title": "LocalBridge"},
+  "background": {"service_worker": "worker.js"}
+}

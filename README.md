@@ -1,10 +1,14 @@
-# LocalBridge 0.4.0-alpha
+# LocalBridge 0.5.0-alpha
 
 Exchange files between a laptop and one guest browser over a private hotspot or Wi-Fi. The laptop hosts the session and saves every completed file. The phone can send files or accept offers and tap Download.
 
 **Private testing only.** HTTP exposes file contents and credentials to anyone able to intercept traffic. Use a trusted network and nonsensitive test data. Never expose this service to the internet or run it behind a proxy. Anyone with local access to the host service over loopback can control it.
 
-## Ubuntu setup
+## Chrome extension
+
+See [Chrome setup](docs/CHROME.md) for one-time registration on Ubuntu or Windows. After setup, click **Start sharing** in the extension. Chrome starts the server on an available port.
+
+## Manual Ubuntu setup
 
 Stop older LocalBridge servers with Ctrl+C first. Install Git, Python 3.11+ and venv. From this checkout, run once with internet access
 
