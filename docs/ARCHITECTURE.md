@@ -1,5 +1,7 @@
 # LocalBridge LAN architecture
 
+The Chrome extension starts the registered native helper through a Native Messaging port. The helper binds an available TCP port and runs Uvicorn until the extension stops it or Chrome closes the pipe. Manual startup remains available. The separate static website in site/ only provides setup instructions.
+
 A single Uvicorn process hosts the FastAPI service and browser assets. Run one worker with proxy headers disabled. The host uses localhost. A guest opens a LAN link containing a random invitation in the URL fragment. The server never needs a cloud service during a transfer.
 
 The laptop approves one guest. Both tabs poll for offers approximately every 900 ms. Each file requires recipient consent before the sender transmits bytes. The receiver can cancel an active upload. Downloads stream through the browser's normal download manager.
